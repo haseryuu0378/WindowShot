@@ -114,6 +114,7 @@ internal static partial class WindowShot
         }
 
         string Reference(int n) => path+"."+n.ToString("000")+".png";
+        static bool PathExists(string file) => File.Exists(file) || Directory.Exists(file);
         static void Save(Bitmap bitmap,string file)
         {
             using var output=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None);
@@ -162,8 +163,18 @@ internal static partial class WindowShot
             Console.WriteLine("一致 "+sequence);
         }
 
-        static IEnumerable<string> Split(string steps) => steps.Split(new[]{';','\n'},StringSplitOptions.RemoveEmptyEntries)
-            .Select(x=>x.Trim()).Where(x=>x.Length!=0 && !x.StartsWith("#"));
+        static IEnumerable<string> Split(string steps)
+        {
+            foreach (string line in steps.Split('\n'))
+            {
+                if (line.TrimStart().StartsWith("#")) continue;
+                foreach (string part in line.Split(';'))
+                {
+                    string command=part.Trim();
+                    if (command.Length!=0 && !command.StartsWith("#")) yield return command;
+                }
+            }
+        }
         void Execute(bool learn)
         {
             int button=0, checkpoints=0;
@@ -205,7 +216,7 @@ internal static partial class WindowShot
                         commands.Add(()=>{Pointer(); Send(0x800,0,0,v[0]);}); break;
                     case "check" when button==0 && (n==0 || (n==4 && v.All(x=>x>=0 && x<=32768) && v[2]>4 && v[3]>4)):
                         string file=Reference(++checkpoints);
-                        if (File.Exists(file)==learn) throw new IOException("照合画像を確認してください "+file);
+                        if (learn ? PathExists(file) : !File.Exists(file)) throw new IOException("照合画像を確認してください "+file);
                         commands.Add(()=>{Shot(learn,true,v); deadline=elapsed.ElapsedMilliseconds;}); break;
                     default: throw new ArgumentException("不正な操作 "+line);
                 }
@@ -316,7 +327,8 @@ internal static partial class WindowShot
         public void Run(string mode, string steps, int delay, int duration)
         {
             bool learn=mode!="--replay";
-            if (learn && (File.Exists(path)||File.Exists(Reference(1)))) throw new IOException("新しいログ名を指定してください。");
+            if (learn && (PathExists(path) || PathExists(Reference(1))))
+                throw new IOException("新しいログ名を指定してください。");
             if (!learn)
             {
                 var raw=File.ReadAllLines(path,new UTF8Encoding(false,true));

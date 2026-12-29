@@ -15,6 +15,13 @@ using Windows.Graphics.DirectX;
 using Windows.Graphics.DirectX.Direct3D11;
 using Windows.Graphics.Imaging;
 
+[assembly: System.Reflection.AssemblyTitle("WindowShot")]
+[assembly: System.Reflection.AssemblyProduct("WindowShot")]
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.0.0")]
+[assembly: System.Reflection.AssemblyCopyright("Copyright (c) 2026 haseryuu0378")]
+
 internal static partial class WindowShot
 {
     [ComImport, Guid("3628e81b-3cac-4c60-b7f4-23ce0e0c3356"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -159,6 +166,7 @@ internal static partial class WindowShot
         {
             if (args.Length == 0 || args.Contains("--help"))
             {
+                Console.WriteLine("WindowShot 1.0.0  |  MIT License");
                 Console.WriteLine("WindowShot --process アプリ名 | --title タイトルの一部 | --pid PID | --hwnd 0x番号");
                 Console.WriteLine("  [--list] [--out 保存フォルダ] [--name ファイル名の先頭] [--delay-ms 0] [--count 1] [--interval-ms 2000]");
                 Console.WriteLine("  [--record ログ | --learn ログ --steps 手順 | --replay ログ] [--relative] [--delay-ms 3000] [--duration-ms 記録時間]");
