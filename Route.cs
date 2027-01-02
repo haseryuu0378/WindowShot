@@ -39,7 +39,7 @@ internal static partial class WindowShot
         readonly Target target;
         readonly IDirect3DDevice device;
         readonly string folder, path;
-        readonly bool relative;
+        readonly bool relative, scoped;
         readonly Size size;
         readonly Point origin;
         readonly string header;
@@ -63,15 +63,42 @@ internal static partial class WindowShot
                 throw new InvalidOperationException("対象のサイズを取得できません。");
             return r.Size;
         }
-        public Route(Target target, IDirect3DDevice device, string folder, string path, bool relative)
+        public Route(Target target, IDirect3DDevice device, string folder, string path, bool relative, bool scoped)
         {
             SetProcessDPIAware();
+            this.scoped=scoped;
             this.target=target; this.device=device; this.folder=folder;
             this.path=Path.GetFullPath(path); this.relative=relative;
             target.Check();
             size=ClientSize(); origin=Origin();
             using var process = Process.GetProcessById(target.Pid);
             header = $"WindowShot/1\t{(relative ? "relative" : "pointer")}\t{size.Width}\t{size.Height}\t{process.MainModule.FileName}";
+        }
+
+        // Offline validation uses the same command parser, without a target or an input device.
+        Route(Profile profile, string file)
+        {
+            path=file;
+            scoped=true;
+            relative=profile.Relative;
+            var raw=File.ReadAllLines(file,new UTF8Encoding(false,true));
+            var fields=raw.Length==0 ? Array.Empty<string>() : raw[0].Split('\t');
+            if (fields.Length!=5 || fields[0]!="WindowShot/1" || fields[1]!=(relative ? "relative" : "pointer") ||
+                !Profile.IsExecutablePath(fields[4]) ||
+                (profile.Executable!=null && !string.Equals(fields[4],profile.Executable,StringComparison.OrdinalIgnoreCase)) ||
+                (profile.ProcessName!=null && !string.Equals(Path.GetFileNameWithoutExtension(fields[4]),profile.ProcessName,StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("プロファイルと操作ログの実行ファイルまたは操作モードが一致しません。");
+            size=new Size(Number(fields[2],1,int.MaxValue),Number(fields[3],1,int.MaxValue));
+            if (fields[2]!=size.Width.ToString() || fields[3]!=size.Height.ToString())
+                throw new InvalidDataException("操作ログの表示領域のサイズが不正です。");
+            lines.AddRange(Split(string.Join("\n",raw.Skip(1))));
+        }
+
+        public static void Validate(Profile profile, string file)
+        {
+            var route=new Route(profile,file);
+            route.Prepare(false,true);
+            Console.WriteLine("検証OK " + file);
         }
 
         void Guard()
@@ -113,7 +140,12 @@ internal static partial class WindowShot
             held=0;
         }
 
-        string Reference(int n) => path+"."+n.ToString("000")+".png";
+        string Reference(int n)
+        {
+            string file=path+"."+n.ToString("000")+".png";
+            if (scoped) Profile.CheckLink(file);
+            return file;
+        }
         static bool PathExists(string file) => File.Exists(file) || Directory.Exists(file);
         static void Save(Bitmap bitmap,string file)
         {
@@ -175,7 +207,7 @@ internal static partial class WindowShot
                 }
             }
         }
-        void Execute(bool learn)
+        Action Prepare(bool learn, bool verifyImages=false)
         {
             int button=0, checkpoints=0;
             bool positioned=relative;
@@ -217,13 +249,23 @@ internal static partial class WindowShot
                     case "check" when button==0 && (n==0 || (n==4 && v.All(x=>x>=0 && x<=32768) && v[2]>4 && v[3]>4)):
                         string file=Reference(++checkpoints);
                         if (learn ? PathExists(file) : !File.Exists(file)) throw new IOException("照合画像を確認してください "+file);
+                        if (verifyImages)
+                        {
+                            using var image=new Bitmap(file);
+                            if (image.RawFormat.Guid!=ImageFormat.Png.Guid ||
+                                (n==4 && !new Rectangle(Point.Empty,image.Size).Contains(new Rectangle(v[0],v[1],v[2],v[3]))))
+                                throw new InvalidDataException("照合画像または照合範囲が不正です。 " + file);
+                        }
                         commands.Add(()=>{Shot(learn,true,v); deadline=elapsed.ElapsedMilliseconds;}); break;
                     default: throw new ArgumentException("不正な操作 "+line);
                 }
             }
             if (button!=0 || commands.Count==0 || commands.Count>100000) throw new ArgumentException("手順が空か未完了、または長すぎます。");
-            deadline=elapsed.ElapsedMilliseconds;
-            foreach(var command in commands) {Guard();command();}
+            return () =>
+            {
+                deadline=elapsed.ElapsedMilliseconds;
+                foreach(var command in commands) {Guard();command();}
+            };
         }
         void Log(string op)
         {
@@ -341,6 +383,8 @@ internal static partial class WindowShot
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 if(mode=="--learn") lines.AddRange(Split(steps));
             }
+            Action execute=mode=="--record" ? null : Prepare(learn);
+            if (scoped) Directory.CreateDirectory(folder);
             Console.CancelKeyPress+=(s,e)=>{e.Cancel=true;cancel=true;};
             Console.WriteLine(header);
             Console.WriteLine("対象を最前面にしてください。Esc で中止します。");
@@ -355,7 +399,7 @@ internal static partial class WindowShot
             elapsed.Start();
             try
             {
-                if(mode=="--record") Record(duration); else Execute(learn);
+                if(mode=="--record") Record(duration); else execute();
                 if(learn)
                 {
                     Guard();

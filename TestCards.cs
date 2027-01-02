@@ -36,9 +36,10 @@ internal sealed class TestCard : Form
         var marker=new Panel { Location=new Point(30,30), Size=new Size(120,80),BackColor=Color.FromArgb(250,181,24) };
         target.Controls.Add(marker);
         int pid=Process.GetCurrentProcess().Id;
-        async Task<int> Capture(string flags)
+        Task<int> Capture(string flags) => Run(args[0],"--pid "+pid+" --out \""+dir+"\" "+flags);
+        async Task<int> Run(string exe,string options)
         {
-            var info = new ProcessStartInfo(args[0], "--pid "+pid+" --out \""+dir+"\" "+flags)
+            var info = new ProcessStartInfo(exe,options)
                 { UseShellExecute=false, CreateNoWindow=true, RedirectStandardError=true, StandardErrorEncoding=System.Text.Encoding.UTF8 };
             using var process=Process.Start(info);
             if(!await Task.Run(()=>process.WaitForExit(18000))) throw new Exception("Capture timeout");
@@ -96,6 +97,36 @@ internal sealed class TestCard : Form
                 Check(await Capture(flags+"--replay "+route)==0 && clicks==3,"input during mouse recording");
                 Check(await recording==0,"record mouse input on test card");
                 Check(await Capture(flags+"--replay "+live)==0 && clicks==4,"click from live recording");
+
+                // Use a private EXE directory so the tests never touch the user's profiles.
+                string appDir=Directory.CreateDirectory(Path.Combine(dir,"プロファイル 試験")).FullName;
+                string appPath=Path.Combine(appDir,"WindowShot.exe");
+                File.Copy(args[0],appPath);
+                Task<int> Profile(string options) => Run(appPath,options);
+                string settings=" --process TestCards --title \"試験ウィンドウ A\" --delay-ms 200";
+                string profileA="--profile \"案件 A\" ", profileB="--profile \"案件 B\" ";
+                string dirA=Path.Combine(appDir,"Profiles","案件 A"), dirB=Path.Combine(appDir,"Profiles","案件 B");
+                Check(await Profile("--create-profile \"案件 A\""+settings+" --exe \""+Application.ExecutablePath+"\"")==0 &&
+                    await Profile("--create-profile \"案件 B\""+settings)==0,"create two profiles for the same app");
+                Check(await Profile(profileA+"--out \"確認 分\"")==0 && Directory.GetFiles(Path.Combine(dirA,"Captures","確認 分"),"*.png").Length==1,"capture in a profile subfolder");
+                string shared=@"グループ\共通.txt";
+                string learn="--learn \""+shared+"\" --steps "+steps, replay="--replay \""+shared+"\"";
+                string logA=Path.Combine(dirA,"Routes",shared), logB=Path.Combine(dirB,"Routes",shared);
+                File.WriteAllBytes(Path.Combine(dirA,"Captures","使用中"),Array.Empty<byte>());
+                Check(await Profile(profileA+"--out 使用中 "+learn)!=0 && clicks==4 && !File.Exists(logA),"reject unusable output before input");
+                Check(await Profile(profileA+learn)==0 && clicks==5 && File.Exists(logA+".002.png"),"learn in profile A");
+                Check(await Profile(profileA+replay)==0 && clicks==6,"replay profile A with checkpoints");
+                Check(await Profile(profileB+replay)!=0 && clicks==6 && !File.Exists(logB),"never fall back to another profile");
+                Check(await Profile(profileB+learn)==0 && clicks==7 && File.Exists(logB) && File.Exists(logB+".002.png"),"same log name in profile B");
+                Check(Directory.GetFiles(Path.Combine(dirA,"Captures"),"*.png").Length==4 &&
+                    Directory.GetFiles(Path.Combine(dirB,"Captures"),"*.png").Length==1,"separate route captures");
+                var profileRecording=Profile(profileA+"--record 実操作.txt --duration-ms 3300");
+                await Task.Delay(750);
+                Check(await Profile(profileB+"--learn 同時.txt --steps \"wait 50\"")!=0 &&
+                    !File.Exists(Path.Combine(dirB,"Routes","同時.txt")),"block concurrent profile operations");
+                Check(await Capture(flags+"--replay "+route)==0 && clicks==8,"legacy input for profile recording");
+                Check(await profileRecording==0 && File.Exists(Path.Combine(dirA,"Routes","実操作.txt")),"record in profile A");
+                Check(await Profile(profileA+"--replay 実操作.txt")==0 && clicks==9,"replay live profile recording");
                 Console.WriteLine(dir);
                 status=0;
             }

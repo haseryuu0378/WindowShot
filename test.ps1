@@ -1,4 +1,5 @@
 ﻿$ErrorActionPreference = 'Stop'
+& (Join-Path $PSScriptRoot 'test-profiles.ps1')
 $sdk = dotnet --list-sdks | Select-Object -Last 1
 if ($sdk -notmatch '^(\S+) \[(.+)\]$') { throw '.NET SDK が必要です。' }
 $compiler = Join-Path $Matches[2] "$($Matches[1])\Roslyn\bincore\csc.dll"

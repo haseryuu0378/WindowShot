@@ -17,9 +17,9 @@ using Windows.Graphics.Imaging;
 
 [assembly: System.Reflection.AssemblyTitle("WindowShot")]
 [assembly: System.Reflection.AssemblyProduct("WindowShot")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.1.0")]
 [assembly: System.Reflection.AssemblyCopyright("Copyright (c) 2026 haseryuu0378")]
 
 internal static partial class WindowShot
@@ -83,7 +83,7 @@ internal static partial class WindowShot
         }
     }
 
-    static List<Target> Find(string process, string title, long handle, int processId)
+    static List<Target> Find(string process, string title, long handle, int processId, string executable)
     {
         var matches = new List<Target>();
         EnumWindows((h, data) =>
@@ -100,7 +100,8 @@ internal static partial class WindowShot
             {
                 using var app = Process.GetProcessById(pid);
                 string name = app.ProcessName;
-                if (process == null || string.Equals(name, process, StringComparison.OrdinalIgnoreCase))
+                if ((process == null || string.Equals(name, process, StringComparison.OrdinalIgnoreCase)) &&
+                    (executable == null || string.Equals(app.MainModule.FileName, executable, StringComparison.OrdinalIgnoreCase)))
                     matches.Add(new Target { Handle=h, Pid=pid, Title=caption, Name=name });
             }
             catch (Exception e) when (e is ArgumentException || e is InvalidOperationException || e is System.ComponentModel.Win32Exception) { }
@@ -166,17 +167,27 @@ internal static partial class WindowShot
         {
             if (args.Length == 0 || args.Contains("--help"))
             {
-                Console.WriteLine("WindowShot 1.0.0  |  MIT License");
+                Console.WriteLine("WindowShot 1.1.0  |  MIT License");
+                Console.WriteLine("WindowShot --create-profile 案件名 [--process アプリ名] [--exe フルパス] [--title タイトル] [--relative] [--delay-ms 3000]");
+                Console.WriteLine("WindowShot --list-profiles");
+                Console.WriteLine("WindowShot --profile 案件名 [--list | --validate ログ | 撮影・操作オプション]");
+                Console.WriteLine("  プロファイル使用時のログは Routes 内、--out は Captures 内の相対パスです。");
                 Console.WriteLine("WindowShot --process アプリ名 | --title タイトルの一部 | --pid PID | --hwnd 0x番号");
                 Console.WriteLine("  [--list] [--out 保存フォルダ] [--name ファイル名の先頭] [--delay-ms 0] [--count 1] [--interval-ms 2000]");
                 Console.WriteLine("  [--record ログ | --learn ログ --steps 手順 | --replay ログ] [--relative] [--delay-ms 3000] [--duration-ms 記録時間]");
                 return 0;
             }
+            if (args.Length == 1 && args[0] == "--list-profiles")
+            {
+                Profile.ListProfiles();
+                return 0;
+            }
+            string profileName=null, create=null, executable=null;
             string mode=null, route=null, steps=null;
             bool relative=false;
             int duration=0;
             string process = null, title = null, prefix = null;
-            string folder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Captures");
+            string folder = null;
             bool list = false;
             int count = 1, delay = 0, interval = 2000, pid = 0;
             long hwnd = 0;
@@ -190,8 +201,13 @@ internal static partial class WindowShot
                 var arg = args[i];
                 switch (key)
                 {
+                    case "--profile": case "--create-profile":
+                        if (profileName != null || create != null) throw new ArgumentException("案件は1つだけ指定してください。");
+                        if (key == "--profile") profileName=arg; else create=arg;
+                        break;
+                    case "--exe": executable=arg; break;
                     case "--process": process = arg.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? arg.Substring(0,arg.Length-4) : arg; break;
-                    case "--record": case "--learn": case "--replay":
+                    case "--record": case "--learn": case "--replay": case "--validate":
                         if(mode!=null) throw new ArgumentException("操作モードは1つだけ指定してください。");
                         mode=key; route=arg; break;
                     case "--duration-ms": duration=Number(arg,100,299000); break;
@@ -202,7 +218,7 @@ internal static partial class WindowShot
                         hwnd = arg.StartsWith("0x",StringComparison.OrdinalIgnoreCase) ? Convert.ToInt64(arg,16) : long.Parse(arg,CultureInfo.InvariantCulture);
                         if (hwnd <= 0) throw new ArgumentException("無効なウィンドウ番号です。");
                         break;
-                    case "--out": folder = Path.GetFullPath(arg); break;
+                    case "--out": folder = arg; break;
                     case "--name": prefix = arg; break;
                     case "--count": count = Number(arg,1,100); break;
                     case "--interval-ms": interval = Number(arg,250,60000); break;
@@ -210,12 +226,49 @@ internal static partial class WindowShot
                     default: throw new ArgumentException("不明なオプション " + key);
                 }
             }
+            bool hasDelay = args.Contains("--delay-ms");
+            bool hasSeries = args.Contains("--count") || args.Contains("--interval-ms");
+            if (create != null)
+            {
+                if (mode != null || list || pid != 0 || hwnd != 0 || steps != null || duration != 0 ||
+                    prefix != null || folder != null || hasSeries)
+                    throw new ArgumentException("作成時は対象、操作モード、操作開始の待ち時間のみ指定できます。");
+                Profile.Create(create, process, title, executable, relative, hasDelay ? delay : 3000);
+                return 0;
+            }
+            if (executable != null) throw new ArgumentException("--exe は --create-profile で使用してください。");
             if ((duration!=0 && mode!="--record") || (mode=="--learn")!=(steps!=null) || (mode==null && relative) ||
                 (mode!=null && (list || count!=1 || prefix!=null || interval!=2000)))
                 throw new ArgumentException("操作モードとオプションの組み合わせを確認してください。");
+            int routeDelay = hasDelay ? delay : 3000;
+            if (profileName != null)
+            {
+                if (process != null || title != null || relative)
+                    throw new ArgumentException("案件の対象と操作モードは profile.ini で設定します。追加の絞り込みには --pid または --hwnd を使ってください。");
+                var profile = Profile.Load(profileName);
+                process = profile.ProcessName;
+                title = profile.Title;
+                executable = profile.Executable;
+                relative = profile.Relative;
+                if (!hasDelay) routeDelay = profile.Delay;
+                if (route != null) route = profile.RoutePath(route);
+                if (mode == "--validate")
+                {
+                    if (pid != 0 || hwnd != 0 || folder != null || hasDelay || hasSeries)
+                        throw new ArgumentException("--validate には案件名とログのみ指定してください。");
+                    Route.Validate(profile, route);
+                    return 0;
+                }
+                folder = profile.CapturePath(folder);
+            }
+            else
+            {
+                if (mode == "--validate") throw new ArgumentException("--validate には --profile が必要です。");
+                folder = folder == null ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Captures") : Path.GetFullPath(folder);
+            }
             if (!list && process == null && title == null && pid == 0 && hwnd == 0)
                 throw new ArgumentException("対象を指定してください。");
-            var matches = Find(process, title, hwnd, pid);
+            var matches = Find(process, title, hwnd, pid, executable);
             if (list || matches.Count != 1)
             {
                 foreach (var m in matches) Console.WriteLine(m);
@@ -229,8 +282,9 @@ internal static partial class WindowShot
             if (!GraphicsCaptureSession.IsSupported()) throw new NotSupportedException("Windows のウィンドウキャプチャを使用できません。");
             if (mode!=null)
             {
+                using var mouse = profileName == null ? null : Profile.ReserveMouse();
                 using var routeDevice=CreateDevice();
-                new Route(target,routeDevice,folder,route,relative).Run(mode,steps,args.Contains("--delay-ms")?delay:3000,duration);
+                new Route(target,routeDevice,folder,route,relative,profileName != null).Run(mode,steps,routeDelay,duration);
                 return 0;
             }
             Thread.Sleep(delay);
